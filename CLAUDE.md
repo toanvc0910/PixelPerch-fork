@@ -139,6 +139,14 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   Messages that come then are queued (`Deferred`). Keep to that pattern, or it
   panics, and a panic ends the app (`panic = "abort"`).
 - **Pins** are imported from Windows once, then kept in the config.
+- **Grouping**, as on Windows' taskbar: when both a pin and a window name an
+  app id, the id alone decides (Chrome's profiles each name their own and get
+  their own button). A window that names none goes by the one the taskbar
+  gives it (`TaskWindow::taskbar_id`, from `IApplicationResolver`), so it
+  joins its pin (Zalo runs from a version folder, its pin starts another
+  exe). An unpinned app's button takes the icon, name and command its window
+  gives the taskbar (`own_relaunch`). `audit_grouping_against_windows`
+  (ignored test) compares every open window and pin with Windows.
 - **Menus** fit the screen: an app's jump lists give up lines, longest first,
   tasks last (`flyout::fit_lists`).
 - `[taskbar] preview = true` draws the dock over Windows' taskbar without

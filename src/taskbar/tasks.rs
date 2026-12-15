@@ -55,6 +55,10 @@ pub struct TaskWindow {
     pub hwnd: isize,
     pub title: String,
     pub aumid: Option<String>,
+    /// The app id Windows' taskbar files it under when it names none of its
+    /// own (Zalo: its process's, a program in a version folder: one made
+    /// from its path).
+    pub taskbar_id: Option<String>,
     /// Full path of its program; empty when unknown.
     pub exe: String,
 }
@@ -70,12 +74,21 @@ fn same(a: &str, b: &str) -> bool {
     !a.is_empty() && a.to_lowercase() == b.to_lowercase()
 }
 
+/// The id the window goes by: its own, else the taskbar's.
+fn window_id(w: &TaskWindow) -> Option<&str> {
+    w.aumid.as_deref().filter(|s| !s.is_empty()).or(w.taskbar_id.as_deref())
+}
+
 pub fn matches_pin(w: &TaskWindow, p: &PinKeys) -> bool {
-    let by_id = matches!((p.aumid.as_deref(), w.aumid.as_deref()), (Some(a), Some(b)) if same(a, b));
+    // Both name an app: as on Windows, that alone decides. Chrome's
+    // profiles each name their own, so each gets its own button.
+    if let (Some(a), Some(b)) = (p.aumid.as_deref(), window_id(w)) {
+        return same(a, b);
+    }
     // A browser's installed web app runs from the browser's program but is
     // an app of its own (#54): only its id joins it to a pin.
     let web_app = w.aumid.as_deref().is_some_and(is_web_app);
-    by_id || (!web_app && p.exe.as_deref().is_some_and(|e| same_program(e, &w.exe)))
+    !web_app && p.exe.as_deref().is_some_and(|e| same_program(e, &w.exe))
 }
 
 /// A website installed as an app from Chrome, Edge or another Chromium
@@ -111,7 +124,7 @@ fn same_program(pin: &str, win: &str) -> bool {
 
 /// The group an unpinned window joins.
 pub fn window_key(w: &TaskWindow) -> String {
-    match (w.aumid.as_deref(), w.exe.as_str()) {
+    match (window_id(w), w.exe.as_str()) {
         (Some(id), _) if !id.is_empty() => id.to_lowercase(),
         (_, exe) if !exe.is_empty() => exe.to_lowercase(),
         _ => format!("hwnd:{}", w.hwnd),
@@ -411,8 +424,33 @@ pub fn shell_event(code: usize, lparam: isize) -> Option<ShellEvent> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_window_joins_its_pin_by_the_taskbar_id_when_it_names_none() {
+        // Zalo: the pin starts Zalo\Zalo.exe, the window is Zalo-26.12.10\Zalo.exe.
+        let pin = PinKeys { aumid: Some("com.vng.zalo".into()), exe: Some(r"C:\Zalo\Zalo.exe".into()) };
+        let mut win = w(1, r"C:\Zalo\Zalo-26.12.10\Zalo.exe", None);
+        assert!(!matches_pin(&win, &pin));
+        win.taskbar_id = Some("com.vng.zalo".into());
+        assert!(matches_pin(&win, &pin));
+        assert_eq!(window_key(&win), "com.vng.zalo");
+        // Its own id comes first.
+        win.aumid = Some("Other.App".into());
+        assert!(!matches_pin(&win, &pin));
+    }
+
+    #[test]
+    fn a_browser_profile_with_its_own_id_gets_its_own_button() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let pin = PinKeys { aumid: Some("Chrome".into()), exe: Some(chrome.into()) };
+        assert!(matches_pin(&w(1, chrome, Some("Chrome")), &pin));
+        assert!(!matches_pin(&w(2, chrome, Some("Chrome.UserData.Profile8")), &pin));
+        // A pin that names no app still takes its program's windows.
+        assert!(matches_pin(&w(3, chrome, Some("Chrome.UserData.Profile8")), &pin_exe(chrome)));
+        assert_ne!(window_key(&w(2, chrome, Some("Chrome.UserData.Profile8"))), window_key(&w(4, chrome, Some("Chrome.UserData.Profile11"))));
+    }
+
     fn w(h: isize, exe: &str, aumid: Option<&str>) -> TaskWindow {
-        TaskWindow { hwnd: h, title: format!("w{h}"), aumid: aumid.map(String::from), exe: exe.into() }
+        TaskWindow { hwnd: h, title: format!("w{h}"), aumid: aumid.map(String::from), taskbar_id: None, exe: exe.into() }
     }
 
     fn pin_exe(exe: &str) -> PinKeys {

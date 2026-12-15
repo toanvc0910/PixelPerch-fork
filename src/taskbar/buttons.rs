@@ -405,7 +405,7 @@ impl Host {
             PinTarget::App(id) => Some(id),
             PinTarget::Path(_) => None,
         });
-        let windows = g.windows.iter().filter_map(|h| self.tasks.window(*h)?.aumid.clone());
+        let windows = g.windows.iter().filter_map(|h| self.tasks.window(*h)).flat_map(|w| [w.aumid.clone(), w.taskbar_id.clone()]).flatten();
         windows.chain(pin).chain([g.key.clone()]).map(|s| s.to_lowercase()).collect()
     }
 
@@ -446,10 +446,24 @@ impl Host {
         match self.first_window(g) {
             Some(w) => {
                 let window = (!icons::has_icon(&w.exe)).then(|| icons::window_source(w.hwnd));
-                icon_order(self.pin_entry(g), Some(pins::entry_for_window(w)), &w.exe, &own, window)
+                let mut v = icon_order(self.pin_entry(g), Some(pins::entry_for_window(w)), &w.exe, &own, window);
+                // As on Windows: the icon the window asks for (a Chrome
+                // profile's, with its picture), unless it's under a pin.
+                if let Some(icon) = self.own_relaunch(g).and_then(jumplist::relaunch_icon) {
+                    v.insert(0, icon);
+                }
+                v
             }
             None => self.pin_entry(g).into_iter().collect(),
         }
+    }
+
+    /// The window whose relaunch details (icon, name, command) the button
+    /// takes, as Windows' taskbar does: an unpinned app's first window,
+    /// when it names its own app id (they come with one).
+    fn own_relaunch(&self, g: &Group) -> Option<isize> {
+        let w = self.first_window(g).filter(|_| g.pin.is_none())?;
+        w.aumid.as_ref().filter(|a| !a.is_empty()).map(|_| w.hwnd)
     }
 
     /// What opens the app (and what pinning it saves): its pin, else its
@@ -464,6 +478,9 @@ impl Host {
     /// The app's name as Start shows it, else its window's title, else its
     /// program's.
     fn group_name(&self, g: &Group) -> String {
+        if let Some(name) = self.own_relaunch(g).and_then(|h| jumplist::relaunch(h)?.1) {
+            return name;
+        }
         let shell = self
             .pin_entry(g)
             .into_iter()
@@ -498,6 +515,11 @@ impl Host {
 
     /// Opens the app (a new window when it's running).
     pub(super) fn launch_group(&self, g: &Group) {
+        // A window that says how it's reopened (Chrome: in its profile).
+        if let Some((l, _)) = self.own_relaunch(g).and_then(jumplist::relaunch) {
+            jumplist::launch(&l);
+            return;
+        }
         let Some(e) = self.launch_entry(g) else { return };
         if !pins::launch(&e)
             && let Some(w) = self.first_window(g)
@@ -520,7 +542,7 @@ impl Host {
         // one Windows made for its program, else the pin's.
         let id = w
             .as_ref()
-            .and_then(|w| w.aumid.clone().or_else(|| jumplist::window_app_id(w.hwnd)))
+            .and_then(|w| w.aumid.clone().or_else(|| w.taskbar_id.clone()).or_else(|| jumplist::window_app_id(w.hwnd)))
             .or_else(|| pin.as_deref().and_then(|p| pins::keys_for(p).aumid))
             .or_else(|| pin.as_deref().filter(|p| p.to_lowercase().ends_with(".lnk")).and_then(jumplist::shortcut_app_id))
             .or_else(|| jumplist::app_id(None, pin.as_deref(), w.as_ref().map_or("", |w| w.exe.as_str())));
@@ -1072,7 +1094,7 @@ mod tests {
     #[test]
     fn a_web_app_opens_as_itself_and_not_its_browser() {
         let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
-        let win = |aumid: Option<&str>| TaskWindow { hwnd: 1, title: String::new(), aumid: aumid.map(String::from), exe: chrome.into() };
+        let win = |aumid: Option<&str>| TaskWindow { hwnd: 1, title: String::new(), aumid: aumid.map(String::from), taskbar_id: None, exe: chrome.into() };
         assert_eq!(window_launch(&win(Some("Chrome._crx_abcdefghijklmnop"))), Some(r"shell:AppsFolder\Chrome._crx_abcdefghijklmnop".to_string()));
         assert_eq!(window_launch(&win(Some("Chrome"))), Some(chrome.to_string()));
         assert_eq!(window_launch(&win(None)), Some(chrome.to_string()));

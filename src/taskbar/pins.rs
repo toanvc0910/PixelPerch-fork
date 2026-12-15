@@ -527,7 +527,7 @@ mod tests {
         assert!(!valid_app_id("a!b\" /root,C:\\x"));
         assert!(!valid_app_id("a!b\nc"));
         assert!(!valid_app_id(&"a".repeat(600)));
-        let w = |id: &str| TaskWindow { hwnd: 1, title: String::new(), aumid: Some(id.into()), exe: "C:\\p.exe".into() };
+        let w = |id: &str| TaskWindow { hwnd: 1, title: String::new(), aumid: Some(id.into()), taskbar_id: None, exe: "C:\\p.exe".into() };
         assert_eq!(entry_for_window(&w("Pkg!App")), "shell:AppsFolder\\Pkg!App");
         assert_eq!(entry_for_window(&w("x\" /select,C:\\y")), "C:\\p.exe");
     }

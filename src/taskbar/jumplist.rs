@@ -56,6 +56,7 @@ const KNOWN_RECENT: u32 = 2;
 
 const APP_MODEL: GUID = GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3);
 const PKEY_RELAUNCH_COMMAND: PROPERTYKEY = PROPERTYKEY { fmtid: APP_MODEL, pid: 2 };
+const PKEY_RELAUNCH_ICON: PROPERTYKEY = PROPERTYKEY { fmtid: APP_MODEL, pid: 3 };
 const PKEY_RELAUNCH_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: APP_MODEL, pid: 4 };
 const PKEY_APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: APP_MODEL, pid: 5 };
 /// A Store app's line: the arguments it is started with, and its picture.
@@ -650,6 +651,28 @@ pub fn relaunch(hwnd: isize) -> Option<(Launch, Option<String>)> {
     }
 }
 
+/// The icon a window asks the taskbar to show for it (Chrome: its
+/// profile's, with the picture), as an icon source.
+pub fn relaunch_icon(hwnd: isize) -> Option<String> {
+    let res = unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(windows::Win32::Foundation::HWND(hwnd as *mut _)).ok()?;
+        store.GetValue(&PKEY_RELAUNCH_ICON).ok()?.to_string()
+    };
+    let (path, index) = icon_resource(&res)?;
+    Some(super::icons::file_icon_source(&path, index))
+}
+
+/// `"<file>,<index>"` (or just the file) as a file and icon index.
+fn icon_resource(res: &str) -> Option<(String, i32)> {
+    let res = res.trim().trim_matches('"');
+    let (path, index) = match res.rsplit_once(',') {
+        Some((p, i)) if i.trim().parse::<i32>().is_ok() => (p, i.trim().parse().unwrap_or(0)),
+        _ => (res, 0),
+    };
+    let path = expand(path.trim().trim_matches('"'));
+    (!path.is_empty()).then_some((path, index))
+}
+
 /// A command line's program and the rest.
 pub fn split_command(cmd: &str) -> Option<(String, String)> {
     let cmd = cmd.trim();
@@ -719,6 +742,14 @@ mod tests {
         e.extend((extra as u32).to_le_bytes());
         e.extend(vec![7u8; extra]);
         e
+    }
+
+    #[test]
+    fn a_relaunch_icon_names_its_file_and_index() {
+        assert_eq!(icon_resource(r"C:\P\Google Profile.ico"), Some((r"C:\P\Google Profile.ico".into(), 0)));
+        assert_eq!(icon_resource(r#""C:\A, B\app.exe",-101"#), Some((r"C:\A, B\app.exe".into(), -101)));
+        assert_eq!(icon_resource(r"C:\A, B\x.ico"), Some((r"C:\A, B\x.ico".into(), 0)));
+        assert_eq!(icon_resource(""), None);
     }
 
     #[test]
@@ -833,6 +864,56 @@ mod tests {
         assert_eq!(raw, vec![Raw::Tasks(vec!["new".to_string()])]);
         assert!(parse::<String>(&[1, 0, 0, 0], fake_link).is_empty());
         assert_eq!(order::<String>(Vec::new()), vec![Raw::Known(KNOWN_RECENT)]);
+    }
+
+    /// Every open window and every pin of this PC, grouped as the dock
+    /// does and as Windows' taskbar does (by its app id): what differs.
+    #[test]
+    #[ignore]
+    fn audit_grouping_against_windows() {
+        use super::super::{pins, tasks, winwatch};
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let pin_list = pins::import_windows_pins();
+        // The id Windows files each pin under.
+        let pin_ids: Vec<Option<String>> = pin_list
+            .iter()
+            .map(|p| match pins::pin_target(p) {
+                pins::PinTarget::App(id) => Some(id),
+                pins::PinTarget::Path(path) => shortcut_app_id(&path).or_else(|| pins::keys_for(p).aumid),
+            })
+            .collect();
+        let keys: Vec<tasks::PinKeys> = pin_list.iter().map(|p| pins::keys_for(p)).collect();
+        let mut bad = 0;
+        let wins = winwatch::enum_tasks();
+        for w in &wins {
+            let theirs = window_app_id(w.hwnd);
+            let win_pin = theirs.as_deref().and_then(|id| pin_ids.iter().position(|p| p.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(id))));
+            let our_pin = keys.iter().position(|k| tasks::matches_pin(w, k));
+            let name = |i: Option<usize>| i.map_or("(none)".to_string(), |i| pin_list[i].rsplit('\\').next().unwrap_or_default().to_string());
+            let ok = win_pin == our_pin;
+            bad += usize::from(!ok);
+            println!("{} {:?} {} | Windows id {:?} | pin: Windows {} dock {}", if ok { "OK" } else { "!!" }, w.title.chars().take(30).collect::<String>(), w.exe, theirs, name(win_pin), name(our_pin));
+            if our_pin.is_none()
+                && let Some((_, label)) = relaunch(w.hwnd)
+            {
+                println!("   its own button: {label:?}, icon {:?}", relaunch_icon(w.hwnd));
+            }
+        }
+        // Unpinned windows: one button per app id, as on Windows.
+        for (i, a) in wins.iter().enumerate() {
+            for b in &wins[i + 1..] {
+                let (ia, ib) = (window_app_id(a.hwnd), window_app_id(b.hwnd));
+                let same_there = ia.is_some() && ia.as_deref().map(str::to_lowercase) == ib.as_deref().map(str::to_lowercase);
+                let same_here = tasks::window_key(a) == tasks::window_key(b);
+                if same_there != same_here {
+                    bad += 1;
+                    println!("!! {} and {}: Windows {} them, dock {}", a.exe, b.exe, if same_there { "groups" } else { "splits" }, if same_here { "groups" } else { "splits" });
+                }
+            }
+        }
+        println!("{} windows, {} pins, {bad} differences", wins.len(), pin_list.len());
     }
 
     /// Every app on this PC's taskbar (pinned or open), against what

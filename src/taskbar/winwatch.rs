@@ -122,7 +122,25 @@ pub fn describe(hwnd: HWND) -> Option<TaskWindow> {
     }
     let (pid, exe) = process_of(hwnd);
     let aumid = aumid_of(hwnd).or_else(|| process_aumid(pid));
-    Some(TaskWindow { hwnd: hwnd.0 as isize, title: title_of(hwnd), aumid, exe })
+    let taskbar_id = if aumid.is_none() { taskbar_id(hwnd, pid) } else { None };
+    Some(TaskWindow { hwnd: hwnd.0 as isize, title: title_of(hwnd), aumid, taskbar_id, exe })
+}
+
+thread_local! {
+    /// The taskbar's id per window (and process: handles are reused).
+    static TASKBAR_IDS: std::cell::RefCell<std::collections::HashMap<(isize, u32), Option<String>>> = Default::default();
+}
+
+/// The app id Windows' taskbar gives a window that names none, asked once
+/// per window: it doesn't change while the window lives.
+fn taskbar_id(hwnd: HWND, pid: u32) -> Option<String> {
+    TASKBAR_IDS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 1024 {
+            m.clear();
+        }
+        m.entry((hwnd.0 as isize, pid)).or_insert_with(|| super::jumplist::window_app_id(hwnd.0 as isize)).clone()
+    })
 }
 
 /// The window as a task, or `None` when it shouldn't have a button.
