@@ -278,7 +278,14 @@ fn read_link(b: &[u8]) -> Option<(Option<Line>, usize)> {
         link.cast::<IPersistStream>().ok()?.Load(&stream).ok()?;
         let mut used = 0u64;
         stream.Seek(0, STREAM_SEEK_CUR, Some(&mut used)).ok()?;
-        let used = used as usize;
+        Some((link_line(&link), used as usize))
+    }
+}
+
+/// A shell link as a line: what it runs, its title and icon. None for a
+/// separator or a link to nothing.
+fn link_line(link: &IShellLinkW) -> Option<Line> {
+    unsafe {
         let mut buf = vec![0u16; 2048];
         let path = link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok().map(|_| wide(&buf)).unwrap_or_default();
         let args = link.GetArguments(&mut buf).ok().map(|_| wide(&buf)).unwrap_or_default();
@@ -290,7 +297,7 @@ fn read_link(b: &[u8]) -> Option<(Option<Line>, usize)> {
         // A Store app's line opens the app, with its arguments. Its link
         // points at the app, and the path Windows makes up for it (the
         // desktop and the app id) is no file.
-        let package = if path.is_empty() || !std::path::Path::new(&path).exists() { link_app(&link).or_else(|| prop(&PKEY_APP_ID)) } else { None };
+        let package = if path.is_empty() || !std::path::Path::new(&path).exists() { link_app(link).or_else(|| prop(&PKEY_APP_ID)) } else { None };
         let (file, args, icon) = match &package {
             Some(id) => (format!("{APPS_FOLDER}{id}"), prop(&PKEY_ACTIVATION).unwrap_or(args), prop(&PKEY_LOGO).unwrap_or(icon)),
             None => (path, args, icon),
@@ -298,7 +305,7 @@ fn read_link(b: &[u8]) -> Option<(Option<Line>, usize)> {
         let title = prop(&PKEY_TITLE).map(indirect).unwrap_or_default();
         let name = if title.is_empty() { std::path::Path::new(&file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { title };
         if name.is_empty() || file.is_empty() {
-            return Some((None, used));
+            return None;
         }
         let icon = match (&package, icon.is_empty()) {
             (_, true) => file.clone(),
@@ -309,7 +316,7 @@ fn read_link(b: &[u8]) -> Option<(Option<Line>, usize)> {
             },
             (None, false) => super::icons::file_icon_source(&expand(&icon), index),
         };
-        Some((Some(Line { name, launch: Launch { file, args, dir }, icon, folder: false }), used))
+        Some(Line { name, launch: Launch { file, args, dir }, icon, folder: false })
     }
 }
 
@@ -419,6 +426,11 @@ fn known(app_id: &str, kind: APPDOCLISTTYPE) -> Result<Vec<Line>> {
         let arr: IObjectArray = lists.GetList(kind, MAX_LINES as u32)?;
         let mut out = Vec::new();
         for i in 0..arr.GetCount()? {
+            // Some apps (Remote Desktop: its computers) keep links, not files.
+            if let Ok(link) = arr.GetAt::<IShellLinkW>(i) {
+                out.extend(link_line(&link));
+                continue;
+            }
             let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
             let Some(parsing) = name_of(&item, SIGDN_DESKTOPABSOLUTEPARSING) else { continue };
             let name = name_of(&item, SIGDN_NORMALDISPLAY).unwrap_or_else(|| parsing.clone());
@@ -655,7 +667,7 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         }
-        for id in [EXPLORER_ID, "Microsoft.VisualStudioCode", "Chrome", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "MSTeams_8wekyb3d8bbwe!MSTeams"] {
+        for id in [EXPLORER_ID, "Microsoft.VisualStudioCode", "Chrome", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "MSTeams_8wekyb3d8bbwe!MSTeams", "Microsoft.Windows.RemoteDesktop"] {
             println!("== {id}");
             for s in sections(id) {
                 println!("  [{:?}]", s.heading);
