@@ -525,8 +525,11 @@ impl Host {
             .or_else(|| pin.as_deref().filter(|p| p.to_lowercase().ends_with(".lnk")).and_then(jumplist::shortcut_app_id))
             .or_else(|| jumplist::app_id(None, pin.as_deref(), w.as_ref().map_or("", |w| w.exe.as_str())));
         let px = icons::native_icon_px(MENU_ICON, self.bars[i].monitor.scale);
+        // As on Windows: a pinned app opens as its pin does (Chrome's shows
+        // its profile picker); only an app that isn't pinned opens as its
+        // windows say.
         let mut opens: Vec<(jumplist::Launch, Option<String>)> = Vec::new();
-        for h in &g.windows {
+        for h in g.windows.iter().filter(|_| g.pin.is_none()) {
             if let Some(r) = jumplist::relaunch(*h)
                 && !opens.iter().any(|o| o.0 == r.0)
             {

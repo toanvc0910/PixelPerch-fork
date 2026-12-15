@@ -116,7 +116,8 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   `Recent\CustomDestinations\<CRC-64 of the app id>.customDestinations-ms`, an
   undocumented format; Store apps keep their arguments and pictures in link
   properties), Windows' recent or frequent list (`IApplicationDocumentLists`),
-  then a line that reopens the app as each window says (Chrome: its profile).
+  then a line that opens the app: a pinned app as its pin does (Chrome's
+  shows its profile picker), one that isn't as each window says.
   The app id is the one the taskbar uses, from the undocumented
   `IApplicationResolver` for programs that name none.
   `cargo test audit_against_windows -- --ignored --nocapture` reads every list
