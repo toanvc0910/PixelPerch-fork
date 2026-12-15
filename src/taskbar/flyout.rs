@@ -99,6 +99,33 @@ pub fn menu_size(n: usize, w: f32) -> (f32, f32) {
     (w, 2.0 * PAD + n as f32 * MENU_ROW_H)
 }
 
+/// How many menu rows fit between the button at `anchor` and the screen's
+/// edge (`monitor`, px at `scale`), a gap kept at both ends.
+pub fn menu_room(anchor: RectI, monitor: RectI, scale: f32, side: Side) -> usize {
+    let px = match side {
+        Side::Bottom => anchor.top - monitor.top,
+        Side::Top => monitor.bottom - anchor.bottom,
+        Side::Left | Side::Right => monitor.bottom - monitor.top,
+    };
+    let dip = px as f32 / scale - 2.0 * GAP - 2.0 * PAD;
+    (dip / MENU_ROW_H).floor().max(0.0) as usize
+}
+
+/// How many lines each list keeps so `lists` (lines each, tasks or not)
+/// fit in `room` rows with a heading each: the longest list gives up a
+/// line first, tasks only when nothing else is left, an emptied list goes
+/// with its heading.
+pub fn fit_lists(lists: &[(usize, bool)], room: usize) -> Vec<usize> {
+    let mut keep: Vec<usize> = lists.iter().map(|l| l.0).collect();
+    let rows = |k: &[usize]| k.iter().filter(|n| **n > 0).map(|n| n + 1).sum::<usize>();
+    while rows(&keep) > room {
+        let longest = |tasks: bool| (0..keep.len()).filter(|i| lists[*i].1 == tasks && keep[*i] > 0).max_by_key(|i| (keep[*i], *i));
+        let Some(i) = longest(false).or_else(|| longest(true)) else { break };
+        keep[i] -= 1;
+    }
+    keep
+}
+
 /// The tray icons kept off the dock: a grid of square cells.
 pub const OVERFLOW_COLS: usize = 5;
 pub const OVERFLOW_CELL: f32 = 36.0;
@@ -329,6 +356,29 @@ mod tests {
         assert_eq!(menu_hit(&rows, 20.0, 40.0), Some(1));
         assert_eq!(menu_hit(&rows, 2.0, 40.0), None);
         assert_eq!(menu_hit(&rows, 20.0, 71.0), None);
+    }
+
+    #[test]
+    fn a_menu_has_the_rows_between_its_button_and_the_screen_edge() {
+        let screen = RectI { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let button = RectI { left: 900, top: 1032, right: 948, bottom: 1080 };
+        // 1032 px less 16 gap and 12 padding: 31 rows of 32.
+        assert_eq!(menu_room(button, screen, 1.0, Side::Bottom), 31);
+        // At 150 %, 688 DIP: 20 rows.
+        assert_eq!(menu_room(button, screen, 1.5, Side::Bottom), 20);
+        let top = RectI { left: 900, top: 0, right: 948, bottom: 48 };
+        assert_eq!(menu_room(top, screen, 1.0, Side::Top), 31);
+    }
+
+    #[test]
+    fn long_lists_give_up_lines_until_the_menu_fits() {
+        // VS Code: Recent Folders 10, Recent 10, Tasks 2: 25 rows.
+        let lists = [(10, false), (10, false), (2, true)];
+        assert_eq!(fit_lists(&lists, 30), vec![10, 10, 2], "it fits");
+        assert_eq!(fit_lists(&lists, 21), vec![8, 8, 2], "both lists give up lines");
+        assert_eq!(fit_lists(&lists, 5), vec![1, 0, 2], "the lower list gives up first; emptied, it goes with its heading");
+        assert_eq!(fit_lists(&lists, 3), vec![0, 0, 2], "tasks go last");
+        assert_eq!(fit_lists(&lists, 0), vec![0, 0, 0]);
     }
 
     #[test]

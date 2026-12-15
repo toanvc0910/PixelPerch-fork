@@ -138,6 +138,8 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   Messages that come then are queued (`Deferred`). Keep to that pattern, or it
   panics, and a panic ends the app (`panic = "abort"`).
 - **Pins** are imported from Windows once, then kept in the config.
+- **Menus** fit the screen: an app's jump lists give up lines, longest first,
+  tasks last (`flyout::fit_lists`).
 - `[taskbar] preview = true` draws the dock over Windows' taskbar without
   hiding it. Use that to look at changes.
 

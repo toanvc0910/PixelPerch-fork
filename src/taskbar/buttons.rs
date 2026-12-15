@@ -512,7 +512,8 @@ impl Host {
     /// under its title, then a line that opens the app again. A window that
     /// says how it is reopened (Chrome: with its profile) gets a line of its
     /// own, so each open profile can be opened again from here.
-    fn jump_lines(&mut self, i: usize, g: &Group) -> Vec<MenuItem> {
+    /// The app's jump list in at most `room` rows, then the lines that open it.
+    fn jump_lines(&mut self, i: usize, g: &Group, room: usize) -> Vec<MenuItem> {
         let pin = self.pin_entry(g);
         let w = self.first_window(g).cloned();
         // The id the taskbar would file it under: the window's own, else the
@@ -524,16 +525,6 @@ impl Host {
             .or_else(|| pin.as_deref().filter(|p| p.to_lowercase().ends_with(".lnk")).and_then(jumplist::shortcut_app_id))
             .or_else(|| jumplist::app_id(None, pin.as_deref(), w.as_ref().map_or("", |w| w.exe.as_str())));
         let px = icons::native_icon_px(MENU_ICON, self.bars[i].monitor.scale);
-        let mut items = Vec::new();
-        for s in id.map(|id| jumplist::sections(&id)).unwrap_or_default() {
-            items.push(MenuItem::heading(heading_label(&s.heading)));
-            for l in s.lines {
-                let icon = self.icons.get(&self.dev, &format!("jump:{}", l.icon.to_lowercase()), std::slice::from_ref(&l.icon), px);
-                items.push(MenuItem { label: l.name, glyph: Some(if l.folder { GLYPH_FOLDER } else { GLYPH_FILE }), icon, bold: false, cmd: MenuCmd::Launch(l.launch), rule: false });
-            }
-        }
-        let sources = self.icon_sources(g);
-        let app_icon = self.icons.get(&self.dev, &g.key, &sources, px);
         let mut opens: Vec<(jumplist::Launch, Option<String>)> = Vec::new();
         for h in &g.windows {
             if let Some(r) = jumplist::relaunch(*h)
@@ -542,6 +533,20 @@ impl Host {
                 opens.push(r);
             }
         }
+        // Lists that don't fit the screen give up lines, as on Windows.
+        let sections = id.map(|id| jumplist::sections(&id)).unwrap_or_default();
+        let sizes: Vec<(usize, bool)> = sections.iter().map(|s| (s.lines.len(), s.heading == jumplist::Heading::Tasks)).collect();
+        let keep = flyout::fit_lists(&sizes, room.saturating_sub(opens.len().max(1)));
+        let mut items = Vec::new();
+        for (s, keep) in sections.into_iter().zip(keep).filter(|(_, k)| *k > 0) {
+            items.push(MenuItem::heading(heading_label(&s.heading)));
+            for l in s.lines.into_iter().take(keep) {
+                let icon = self.icons.get(&self.dev, &format!("jump:{}", l.icon.to_lowercase()), std::slice::from_ref(&l.icon), px);
+                items.push(MenuItem { label: l.name, glyph: Some(if l.folder { GLYPH_FOLDER } else { GLYPH_FILE }), icon, bold: false, cmd: MenuCmd::Launch(l.launch), rule: false });
+            }
+        }
+        let sources = self.icon_sources(g);
+        let app_icon = self.icons.get(&self.dev, &g.key, &sources, px);
         let name = self.group_name(g);
         let first = items.len();
         if opens.is_empty() {
@@ -562,8 +567,11 @@ impl Host {
     pub(super) fn task_menu(&mut self, i: usize, g: usize) {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         let key = group.key.clone();
-        let mut items = self.jump_lines(i, &group);
-        items.extend(task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task())
+        let Some(anchor) = self.bars[i].part_on_screen(BarHit::Task(g)) else { return };
+        let lines = task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task());
+        let room = flyout::menu_room(anchor, self.bars[i].monitor.rect, self.bars[i].monitor.scale, self.side);
+        let mut items = self.jump_lines(i, &group, room.saturating_sub(lines.len()));
+        items.extend(lines
             .into_iter()
             .map(|l| MenuItem {
                 label: tr(l.label()).to_string(),
@@ -577,8 +585,7 @@ impl Host {
                     TaskLine::EndTask => MenuCmd::EndTask(key.clone()),
                 },
             }));
-        let anchor = self.bars[i].part_on_screen(BarHit::Task(g));
-        self.toggle_menu(i, MenuOf::Task(key), items, anchor);
+        self.toggle_menu(i, MenuOf::Task(key), items, Some(anchor));
     }
 
     /// The apps that didn't fit, with their icons; picking one acts like a
