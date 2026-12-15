@@ -46,6 +46,7 @@ Bluetooth is off	蓝牙已关闭
 Bottom	底部
 Brightness	亮度
 Built-in screen	内置屏幕
+Frequent	常用
 Screen {}	屏幕 {}
 Brightness can't be changed on this screen	无法更改此屏幕的亮度
 Busy	忙碌

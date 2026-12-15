@@ -46,6 +46,7 @@ Bluetooth is off	Bluetooth가 꺼져 있음
 Bottom	아래쪽
 Brightness	밝기
 Built-in screen	내장 화면
+Frequent	자주 사용
 Screen {}	화면 {}
 Brightness can't be changed on this screen	이 화면에서는 밝기를 변경할 수 없습니다
 Busy	바쁨

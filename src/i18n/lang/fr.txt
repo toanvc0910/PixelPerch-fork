@@ -46,6 +46,7 @@ Bluetooth is off	Bluetooth désactivé
 Bottom	Bas
 Brightness	Luminosité
 Built-in screen	Écran intégré
+Frequent	Fréquents
 Screen {}	Écran {}
 Brightness can't be changed on this screen	Impossible de modifier la luminosité de cet écran
 Busy	Occupé

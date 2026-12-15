@@ -44,6 +44,8 @@ pub const LIST_W: f32 = 280.0;
 pub const FADE_MS: u32 = 160;
 /// A glass menu (DIP): its width and row height.
 pub const MENU_W: f32 = 220.0;
+/// A menu with an app's jump list: its lines are titles and folder names.
+pub const MENU_W_WIDE: f32 = 320.0;
 pub const MENU_ROW_H: f32 = 32.0;
 /// The hover highlight, as on the dock.
 const HOVER_RADIUS: f32 = 8.0;
@@ -87,14 +89,14 @@ pub fn list_height(n: usize) -> f32 {
     2.0 * PAD + n as f32 * ROW_H
 }
 
-/// The rows of a menu of `n` items.
-pub fn menu_rows(n: usize) -> Vec<RectF> {
-    (0..n).map(|i| RectF { x: PAD, y: PAD + i as f32 * MENU_ROW_H, w: MENU_W - 2.0 * PAD, h: MENU_ROW_H }).collect()
+/// The rows of a menu of `n` items, `w` wide.
+pub fn menu_rows(n: usize, w: f32) -> Vec<RectF> {
+    (0..n).map(|i| RectF { x: PAD, y: PAD + i as f32 * MENU_ROW_H, w: w - 2.0 * PAD, h: MENU_ROW_H }).collect()
 }
 
 /// A menu's size (DIP).
-pub fn menu_size(n: usize) -> (f32, f32) {
-    (MENU_W, 2.0 * PAD + n as f32 * MENU_ROW_H)
+pub fn menu_size(n: usize, w: f32) -> (f32, f32) {
+    (w, 2.0 * PAD + n as f32 * MENU_ROW_H)
 }
 
 /// The tray icons kept off the dock: a grid of square cells.
@@ -320,9 +322,10 @@ mod tests {
 
     #[test]
     fn menu_rows_stack_inside_the_padding() {
-        let rows = menu_rows(2);
+        let rows = menu_rows(2, MENU_W);
         assert_eq!(rows[1], RectF { x: 6.0, y: 38.0, w: 208.0, h: 32.0 });
-        assert_eq!(menu_size(2), (220.0, 76.0));
+        assert_eq!(menu_size(2, MENU_W), (220.0, 76.0));
+        assert_eq!(menu_rows(1, MENU_W_WIDE)[0].w, 308.0);
         assert_eq!(menu_hit(&rows, 20.0, 40.0), Some(1));
         assert_eq!(menu_hit(&rows, 2.0, 40.0), None);
         assert_eq!(menu_hit(&rows, 20.0, 71.0), None);

@@ -46,6 +46,7 @@ Bluetooth is off	Bluetooth выключен
 Bottom	Снизу
 Brightness	Яркость
 Built-in screen	Встроенный экран
+Frequent	Часто используемые
 Screen {}	Экран {}
 Brightness can't be changed on this screen	Яркость этого экрана нельзя изменить
 Busy	Занят

@@ -46,6 +46,7 @@ Bluetooth is off	Bluetooth बंद है
 Bottom	नीचे
 Brightness	चमक
 Built-in screen	बिल्ट-इन स्क्रीन
+Frequent	अक्सर उपयोग किए जाने वाले
 Screen {}	स्क्रीन {}
 Brightness can't be changed on this screen	इस स्क्रीन पर चमक नहीं बदली जा सकती
 Busy	व्यस्त

@@ -108,6 +108,14 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   (`general.show_tray_icon`, on by default; its menu stays while shown). It
   is visible whenever the dock is off, whatever the switch says: then it is
   the only way to Settings and Quit.
+- **Jump lists** (`jumplist.rs`): right-clicking an app shows what Windows'
+  taskbar would: the lists the app wrote itself (read from
+  `Recent\CustomDestinations\<CRC-64 of the app id>.customDestinations-ms`, an
+  undocumented format; Store apps keep their arguments and pictures in link
+  properties), Windows' recent or frequent list (`IApplicationDocumentLists`),
+  then a line that reopens the app as each window says (Chrome: its profile).
+  The app id is the one the taskbar uses, from the undocumented
+  `IApplicationResolver` for programs that name none.
 - **Tray icons** (`tray/`): our own `Shell_TrayWnd` window gets them first and
   passes everything on to Windows' taskbar. Icons of programs run as
   administrator never reach us, nor do those added while Windows' taskbar is in

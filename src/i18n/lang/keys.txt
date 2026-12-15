@@ -162,6 +162,7 @@ Force end
 Forest
 Found 1 event in {} ✓
 Found {} events in {} ✓
+Frequent
 From the section you switch "Daily" on for in the Wallpapers tab
 Full over maximised windows
 Full width

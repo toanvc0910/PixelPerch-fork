@@ -17,7 +17,7 @@ use super::geometry;
 use super::pins::{self, PinTarget};
 use super::tasks::{self, Group, TaskClick, TaskWindow, click_action};
 use super::tray::host::Icon;
-use super::{Host, LANG_MS, TIMER_FADE, TIMER_LANG, WM_MOUSELEAVE, badges, icons, lang, point, winwatch};
+use super::{Host, LANG_MS, TIMER_FADE, TIMER_LANG, WM_MOUSELEAVE, badges, icons, jumplist, lang, point, winwatch};
 use crate::config::{BarApps, BarHide};
 use crate::events::AppEvent;
 use crate::layout::{RectF, RectI};
@@ -37,6 +37,8 @@ const GLYPH_CLOSE: char = '\u{E8BB}';
 const GLYPH_END: char = '\u{E71A}';
 const CLOSE_SIZE: f32 = 10.0;
 const ROW_TEXT: f32 = 13.0;
+/// A jump list's titles.
+const HEADING_TEXT: f32 = 12.0;
 const ROW_INDENT: f32 = 12.0;
 /// A menu line's leading icon or glyph (DIP), and the gap after it.
 const MENU_ICON: f32 = 16.0;
@@ -51,6 +53,8 @@ const GLYPH_TASKBAR: char = '\u{E75B}';
 const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PLAY: char = '\u{E768}';
 const GLYPH_REFRESH: char = '\u{E72C}';
+const GLYPH_FOLDER: char = '\u{E8B7}';
+const GLYPH_FILE: char = '\u{E7C3}';
 
 /// A line of an app's right-click menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +259,12 @@ pub(super) enum MenuCmd {
     SetAutohide(bool),
     /// Start this program (one already running then shows itself).
     Start(String),
+    /// A line of an app's jump list, or its "open a new window" line.
+    Launch(jumplist::Launch),
+    /// Opens the app again (a new window when it's running).
+    NewWindow(String),
+    /// A list's title: not a command.
+    Heading,
     /// Type with this keyboard layout.
     Language(isize),
 }
@@ -266,6 +276,29 @@ pub(super) struct MenuItem {
     /// The app in front, in the "more" list.
     bold: bool,
     cmd: MenuCmd,
+    /// A thin line above it, under an app's jump list.
+    rule: bool,
+}
+
+impl MenuItem {
+    fn heading(label: String) -> MenuItem {
+        MenuItem { label, glyph: None, icon: None, bold: false, cmd: MenuCmd::Heading, rule: false }
+    }
+}
+
+/// A jump list's title in the menu.
+fn heading_label(h: &jumplist::Heading) -> String {
+    match h {
+        jumplist::Heading::Named(s) => s.clone(),
+        jumplist::Heading::Recent => tr("Recent").into(),
+        jumplist::Heading::Frequent => tr("Frequent").into(),
+        jumplist::Heading::Tasks => tr("Tasks").into(),
+    }
+}
+
+/// How wide a menu is: wider with an app's jump list in it.
+fn menu_width(items: &[MenuItem]) -> f32 {
+    if items.iter().any(|it| it.cmd == MenuCmd::Heading) { flyout::MENU_W_WIDE } else { flyout::MENU_W }
 }
 
 pub(super) fn now_ms() -> u64 {
@@ -311,8 +344,11 @@ impl OpenFlyout {
             return Some((RowHit::Open(i), cells[i]));
         }
         if self.is_menu() {
-            let rows = flyout::menu_rows(self.items.len());
+            let rows = flyout::menu_rows(self.items.len(), menu_width(&self.items));
             let i = flyout::menu_hit(&rows, x, y)?;
+            if self.items[i].cmd == MenuCmd::Heading {
+                return None;
+            }
             return Some((RowHit::Open(i), rows[i]));
         }
         let rows = flyout::row_rects(self.rows.len(), flyout::LIST_W);
@@ -471,24 +507,75 @@ impl Host {
         }
     }
 
-    /// Right click on app `g`: pin or unpin, and close its windows.
+    /// The app's jump list as Windows' taskbar shows it: its lists, each
+    /// under its title, then a line that opens the app again. A window that
+    /// says how it is reopened (Chrome: with its profile) gets a line of its
+    /// own, so each open profile can be opened again from here.
+    fn jump_lines(&mut self, i: usize, g: &Group) -> Vec<MenuItem> {
+        let pin = self.pin_entry(g);
+        let w = self.first_window(g).cloned();
+        // The id the taskbar would file it under: the window's own, else the
+        // one Windows made for its program, else the pin's.
+        let id = w
+            .as_ref()
+            .and_then(|w| w.aumid.clone().or_else(|| jumplist::window_app_id(w.hwnd)))
+            .or_else(|| pin.as_deref().and_then(|p| pins::keys_for(p).aumid))
+            .or_else(|| pin.as_deref().filter(|p| p.to_lowercase().ends_with(".lnk")).and_then(jumplist::shortcut_app_id))
+            .or_else(|| jumplist::app_id(None, pin.as_deref(), w.as_ref().map_or("", |w| w.exe.as_str())));
+        let px = icons::native_icon_px(MENU_ICON, self.bars[i].monitor.scale);
+        let mut items = Vec::new();
+        for s in id.map(|id| jumplist::sections(&id)).unwrap_or_default() {
+            items.push(MenuItem::heading(heading_label(&s.heading)));
+            for l in s.lines {
+                let icon = self.icons.get(&self.dev, &format!("jump:{}", l.icon.to_lowercase()), std::slice::from_ref(&l.icon), px);
+                items.push(MenuItem { label: l.name, glyph: Some(if l.folder { GLYPH_FOLDER } else { GLYPH_FILE }), icon, bold: false, cmd: MenuCmd::Launch(l.launch), rule: false });
+            }
+        }
+        let sources = self.icon_sources(g);
+        let app_icon = self.icons.get(&self.dev, &g.key, &sources, px);
+        let mut opens: Vec<(jumplist::Launch, Option<String>)> = Vec::new();
+        for h in &g.windows {
+            if let Some(r) = jumplist::relaunch(*h)
+                && !opens.iter().any(|o| o.0 == r.0)
+            {
+                opens.push(r);
+            }
+        }
+        let name = self.group_name(g);
+        let first = items.len();
+        if opens.is_empty() {
+            items.push(MenuItem { label: name, glyph: Some(GLYPH_OPEN), icon: app_icon, bold: false, cmd: MenuCmd::NewWindow(g.key.clone()), rule: false });
+        } else {
+            for (launch, label) in opens {
+                items.push(MenuItem { label: label.unwrap_or_else(|| name.clone()), glyph: Some(GLYPH_OPEN), icon: app_icon.clone(), bold: false, cmd: MenuCmd::Launch(launch), rule: false });
+            }
+        }
+        if first > 0 {
+            items[first].rule = true;
+        }
+        items
+    }
+
+    /// Right click on app `g`: its jump list and a line that opens it, then
+    /// pin or unpin, and close its windows.
     pub(super) fn task_menu(&mut self, i: usize, g: usize) {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         let key = group.key.clone();
-        let items = task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task())
+        let mut items = self.jump_lines(i, &group);
+        items.extend(task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task())
             .into_iter()
             .map(|l| MenuItem {
                 label: tr(l.label()).to_string(),
                 glyph: Some(l.glyph()),
                 icon: None,
                 bold: false,
+                rule: false,
                 cmd: match l {
                     TaskLine::Pin | TaskLine::Unpin => MenuCmd::TogglePin(key.clone()),
                     TaskLine::CloseOne | TaskLine::CloseAll => MenuCmd::CloseAll(key.clone()),
                     TaskLine::EndTask => MenuCmd::EndTask(key.clone()),
                 },
-            })
-            .collect();
+            }));
         let anchor = self.bars[i].part_on_screen(BarHit::Task(g));
         self.toggle_menu(i, MenuOf::Task(key), items, anchor);
     }
@@ -513,6 +600,7 @@ impl Host {
                 icon,
                 bold: active.is_some_and(|a| g.windows.contains(&a)),
                 cmd: MenuCmd::Open(g.key.clone()),
+                rule: false,
             });
         }
         let anchor = self.bars[i].part_on_screen(BarHit::More);
@@ -526,7 +614,7 @@ impl Host {
         self.lang_target = front.unwrap_or_default();
         let items = lang::rows(&lang::installed(), lang::current_hkl())
             .into_iter()
-            .map(|(hkl, label, bold)| MenuItem { label, glyph: None, icon: None, bold, cmd: MenuCmd::Language(hkl) })
+            .map(|(hkl, label, bold)| MenuItem { label, glyph: None, icon: None, bold, cmd: MenuCmd::Language(hkl), rule: false })
             .collect();
         let anchor = self.bars[i].part_on_screen(BarHit::Lang);
         self.toggle_menu(i, MenuOf::Lang, items, anchor);
@@ -540,7 +628,7 @@ impl Host {
         let update = matches!(crate::update::status(), crate::update::Status::Ready(_));
         let items = dock_lines(super::paused(), hides, super::enabled(), update)
             .into_iter()
-            .map(|l| MenuItem { label: tr(l.label()).into(), glyph: l.glyph(), icon: None, bold: l == DockLine::Update, cmd: l.cmd() })
+            .map(|l| MenuItem { label: tr(l.label()).into(), glyph: l.glyph(), icon: None, bold: l == DockLine::Update, cmd: l.cmd(), rule: false })
             .collect();
         let b = &self.bars[i];
         let anchor = geometry::pointer_anchor(b.rect, b.rect.left + x, b.rect.top + y, b.side.is_vertical());
@@ -549,7 +637,7 @@ impl Host {
 
     /// Right click on a tray icon whose app can't be reached for its own menu.
     pub(super) fn silent_menu(&mut self, i: usize, icon: &Icon, anchor: Option<RectI>) {
-        let open = MenuItem { label: tr("Open").into(), glyph: Some(GLYPH_OPEN), icon: None, bold: false, cmd: MenuCmd::Start(icon.exe.clone()) };
+        let open = MenuItem { label: tr("Open").into(), glyph: Some(GLYPH_OPEN), icon: None, bold: false, cmd: MenuCmd::Start(icon.exe.clone()), rule: false };
         self.toggle_menu(i, MenuOf::Tray(icon.id), vec![open], anchor);
     }
 
@@ -566,7 +654,7 @@ impl Host {
         if !flyout::should_reopen(last, &kind, now_ms()) {
             return;
         }
-        let size = flyout::menu_size(items.len());
+        let size = flyout::menu_size(items.len(), menu_width(&items));
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
                 let open = OpenFlyout { flyout: f, bar: i, anchor, rows: Vec::new(), items, hover: None, tracking: false, tray: Vec::new() };
@@ -579,10 +667,20 @@ impl Host {
     }
 
     fn draw_menu(&self, f: &OpenFlyout) {
-        let rows = flyout::menu_rows(f.items.len());
+        let rows = flyout::menu_rows(f.items.len(), menu_width(&f.items));
         let theme = &self.theme;
         let res = f.flyout.draw(&self.dev, &self.text, theme, |p| {
             for (r, it) in rows.iter().zip(&f.items) {
+                if it.rule {
+                    let mut c = theme.subtext;
+                    c.3 /= 3;
+                    p.round_rect(RectF { x: r.x + ROW_INDENT / 2.0, y: r.y, w: r.w - ROW_INDENT, h: 1.0 }, 0.0, c);
+                }
+                if it.cmd == MenuCmd::Heading {
+                    let st = TextStyle { size: HEADING_TEXT, weight: 600, color: theme.subtext, align: Align::Left, ..TextStyle::default() };
+                    p.text(&it.label, RectF { x: r.x + ROW_INDENT, w: r.w - 2.0 * ROW_INDENT, y: r.y + 4.0, ..*r }, &st);
+                    continue;
+                }
                 let lead = RectF { x: r.x + ROW_INDENT, y: r.y + (r.h - MENU_ICON) / 2.0, w: MENU_ICON, h: MENU_ICON };
                 if let Some(bmp) = &it.icon {
                     p.crisp_image(bmp, lead);
@@ -635,6 +733,13 @@ impl Host {
             }
             MenuCmd::Run(c) => self.tx.send(AppEvent::Run(c)),
             MenuCmd::Start(exe) => crate::controls::system::open(&exe),
+            MenuCmd::Launch(l) => jumplist::launch(&l),
+            MenuCmd::NewWindow(key) => {
+                if let Some(g) = find(&key) {
+                    self.launch_group(&groups[g]);
+                }
+            }
+            MenuCmd::Heading => {}
             MenuCmd::SetAutohide(on) => self.save("autohide", if on { "true" } else { "false" }),
             MenuCmd::Language(hkl) => {
                 lang::switch_to(self.lang_target, hkl);
