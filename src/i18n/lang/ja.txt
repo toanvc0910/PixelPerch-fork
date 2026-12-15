@@ -357,6 +357,7 @@ Permission wasn't given	許可されませんでした
 Photos	写真
 Pick an area or a window, from any app	どのアプリからでも範囲やウィンドウを選択
 Pin to taskbar	タスクバーにピン留めする
+Pinned	ピン留め
 Pinned items are always kept	ピン留めした項目は常に保持されます
 PixelPerch Settings	PixelPerch の設定
 PixelPerch Setup	PixelPerch セットアップ

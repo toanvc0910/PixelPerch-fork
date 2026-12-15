@@ -357,6 +357,7 @@ Permission wasn't given	Разрешение не получено
 Photos	Фотографии
 Pick an area or a window, from any app	Выберите область или окно в любом приложении
 Pin to taskbar	Закрепить на панели задач
+Pinned	Закреплённые
 Pinned items are always kept	Закрепленные элементы сохраняются всегда
 PixelPerch Settings	Параметры PixelPerch
 PixelPerch Setup	Установка PixelPerch

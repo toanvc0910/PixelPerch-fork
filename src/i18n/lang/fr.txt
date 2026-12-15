@@ -357,6 +357,7 @@ Permission wasn't given	Autorisation refusée
 Photos	Photos
 Pick an area or a window, from any app	Choisissez une zone ou une fenêtre, depuis n'importe quelle application
 Pin to taskbar	Épingler à la barre des tâches
+Pinned	Épinglés
 Pinned items are always kept	Les éléments épinglés sont toujours conservés
 PixelPerch Settings	Paramètres de PixelPerch
 PixelPerch Setup	Installation de PixelPerch

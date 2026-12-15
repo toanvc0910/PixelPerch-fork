@@ -389,6 +389,7 @@ Permission wasn't given
 Photos
 Pick an area or a window, from any app
 Pin to taskbar
+Pinned
 Pinned items are always kept
 PixelPerch Settings
 PixelPerch Setup

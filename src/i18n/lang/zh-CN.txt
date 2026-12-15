@@ -357,6 +357,7 @@ Permission wasn't given	未获得许可
 Photos	照片
 Pick an area or a window, from any app	在任何应用中选择区域或窗口
 Pin to taskbar	固定到任务栏
+Pinned	已固定
 Pinned items are always kept	已固定的项目始终保留
 PixelPerch Settings	PixelPerch 设置
 PixelPerch Setup	PixelPerch 安装程序

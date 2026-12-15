@@ -290,6 +290,7 @@ impl MenuItem {
 fn heading_label(h: &jumplist::Heading) -> String {
     match h {
         jumplist::Heading::Named(s) => s.clone(),
+        jumplist::Heading::Pinned => tr("Pinned").into(),
         jumplist::Heading::Recent => tr("Recent").into(),
         jumplist::Heading::Frequent => tr("Frequent").into(),
         jumplist::Heading::Tasks => tr("Tasks").into(),

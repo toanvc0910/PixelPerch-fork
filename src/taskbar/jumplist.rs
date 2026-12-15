@@ -14,7 +14,10 @@
 //! Only shell links are read: a list with anything else ends there. A Store
 //! app's links point at the app itself (`shell:AppsFolder\<id>`) with
 //! arguments for it, and their icons are `ms-appx:`/`ms-appdata:` pictures.
-//! Windows' own lists come from `IApplicationDocumentLists`.
+//! Windows' own lists come from `IApplicationDocumentLists`; what the user
+//! pinned to the list is only in `Recent\AutomaticDestinations\<hash>
+//! .automaticDestinations-ms`, a compound file: `DestList` indexes it (see
+//! `dest_list`) and each entry's link is a stream of its own.
 //!
 //! A program that names no app id of its own gets one from Windows, made
 //! from its path. `IApplicationResolver` (undocumented, what the taskbar
@@ -22,8 +25,10 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HWND, PROPERTYKEY};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistStream, STREAM_SEEK_CUR};
+use windows::Win32::Foundation::{GlobalFree, HWND, PROPERTYKEY};
+use windows::Win32::System::Com::StructuredStorage::{CreateILockBytesOnHGlobal, IStorage, StgOpenStorageOnILockBytes};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistStream, STATFLAG_NONAME, STATSTG, STGM_READ, STGM_SHARE_EXCLUSIVE, STREAM_SEEK_CUR};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
@@ -76,6 +81,8 @@ const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xf29f85e0_
 pub enum Heading {
     /// The app's own name for it.
     Named(String),
+    /// What the user pinned to the list.
+    Pinned,
     Recent,
     Frequent,
     Tasks,
@@ -117,10 +124,15 @@ pub fn app_id(aumid: Option<&str>, pin: Option<&str>, exe: &str) -> Option<Strin
     (is_explorer(exe) || pin.is_some_and(is_explorer)).then(|| EXPLORER_ID.to_string())
 }
 
-/// The name of the file an app's own lists are kept in: CRC-64 (Jones
-/// polynomial, reflected, no final xor) of the app id in capitals, as
-/// UTF-16, in hex without leading zeros.
+/// The name of the file an app's own lists are kept in.
 pub fn file_name(app_id: &str) -> String {
+    format!("{}.customDestinations-ms", list_hash(app_id))
+}
+
+/// What Windows names an app's list files by: CRC-64 (Jones polynomial,
+/// reflected, no final xor) of the app id in capitals, as UTF-16, in hex
+/// without leading zeros.
+fn list_hash(app_id: &str) -> String {
     const POLY: u64 = 0x92C6_4265_D321_39A4;
     let mut crc = u64::MAX;
     for b in app_id.to_uppercase().encode_utf16().flat_map(u16::to_le_bytes) {
@@ -129,7 +141,7 @@ pub fn file_name(app_id: &str) -> String {
             crc = if crc & 1 != 0 { (crc >> 1) ^ POLY } else { crc >> 1 };
         }
     }
-    format!("{crc:x}.customDestinations-ms")
+    format!("{crc:x}")
 }
 
 /// What ShellExecute opens for a parsing name: virtual folders (This PC,
@@ -432,14 +444,137 @@ fn known(app_id: &str, kind: APPDOCLISTTYPE) -> Result<Vec<Line>> {
                 continue;
             }
             let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
-            let Some(parsing) = name_of(&item, SIGDN_DESKTOPABSOLUTEPARSING) else { continue };
-            let name = name_of(&item, SIGDN_NORMALDISPLAY).unwrap_or_else(|| parsing.clone());
-            let folder = item.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.0 & SFGAO_FOLDER.0 != 0);
-            let target = open_target(&parsing);
-            out.push(Line { name, launch: Launch { file: target.clone(), ..Launch::default() }, icon: target, folder });
+            out.extend(item_line(&item));
         }
         Ok(out)
     }
+}
+
+/// A file or folder as Windows' lists show it: its display name, opened by
+/// its parsing name.
+fn item_line(item: &IShellItem) -> Option<Line> {
+    let parsing = name_of(item, SIGDN_DESKTOPABSOLUTEPARSING)?;
+    let name = name_of(item, SIGDN_NORMALDISPLAY).unwrap_or_else(|| parsing.clone());
+    let folder = unsafe { item.GetAttributes(SFGAO_FOLDER) }.is_ok_and(|a| a.0 & SFGAO_FOLDER.0 != 0);
+    let target = open_target(&parsing);
+    Some(Line { name, launch: Launch { file: target.clone(), ..Launch::default() }, icon: target, folder })
+}
+
+/// An entry of `DestList`, the index of Windows' own list file: the stream
+/// its link is in, and its place among the pinned when it is pinned.
+#[derive(Debug, PartialEq)]
+struct DestEntry {
+    stream: String,
+    pin: Option<u32>,
+}
+
+/// `DestList` (version 3 and later): a 32-byte header (`u32` version, `u32`
+/// count), then each entry: 88 bytes of ids, `u32` entry number at 88, `i32`
+/// pin place at 108 (-1: not pinned), `u16` path length at 128, the path
+/// (UTF-16), then `u32` n and n bytes of properties (0 for most; a web
+/// document's account and links). The entry's link is in the stream named
+/// by its number in hex.
+fn dest_list(b: &[u8]) -> Vec<DestEntry> {
+    let mut r = Reader { b, at: 0 };
+    let (Some(version), Some(count)) = (r.u32(), r.u32()) else { return Vec::new() };
+    if version < 3 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut at = 32;
+    for _ in 0..count {
+        let field = |off: usize| b.get(at + off..at + off + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
+        let (Some(number), Some(pin), Some(len)) = (field(88), field(108), b.get(at + 128..at + 130).map(|v| u16::from_le_bytes([v[0], v[1]]) as usize)) else {
+            break;
+        };
+        let tail = at + 130 + len * 2;
+        let Some(extra) = b.get(tail..tail + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as usize) else { break };
+        if b.len() < tail + 4 + extra {
+            break;
+        }
+        out.push(DestEntry { stream: format!("{number:x}"), pin: (pin as i32 >= 0).then_some(pin) });
+        at = tail + 4 + extra;
+    }
+    out
+}
+
+/// A compound file's streams, read from its bytes.
+struct Storage(IStorage);
+
+impl Storage {
+    fn open(bytes: &[u8]) -> Option<Self> {
+        unsafe {
+            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+            let p = GlobalLock(h);
+            if p.is_null() {
+                let _ = GlobalFree(Some(h));
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.cast::<u8>(), bytes.len());
+            let _ = GlobalUnlock(h);
+            let lock = CreateILockBytesOnHGlobal(Some(h), true).ok()?;
+            StgOpenStorageOnILockBytes(&lock, None, STGM_READ | STGM_SHARE_EXCLUSIVE, None, None).ok().map(Self)
+        }
+    }
+
+    fn stream(&self, name: &str) -> Option<Vec<u8>> {
+        unsafe {
+            let s = self.0.OpenStream(&HSTRING::from(name), None, STGM_READ | STGM_SHARE_EXCLUSIVE, 0).ok()?;
+            let mut stat = STATSTG::default();
+            s.Stat(&mut stat, STATFLAG_NONAME).ok()?;
+            let mut buf = vec![0u8; stat.cbSize as usize];
+            let mut read = 0u32;
+            s.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut read)).ok().ok()?;
+            buf.truncate(read as usize);
+            Some(buf)
+        }
+    }
+}
+
+/// A link from Windows' own list as its line: a file or folder as Windows
+/// shows it, or (Remote Desktop's computers) the link's own title and
+/// command.
+fn auto_line(b: &[u8]) -> Option<Line> {
+    unsafe {
+        let stream = SHCreateMemStream(Some(b))?;
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistStream>().ok()?.Load(&stream).ok()?;
+        let mut buf = vec![0u16; 2048];
+        let args = link.GetArguments(&mut buf).ok().map(|_| wide(&buf)).unwrap_or_default();
+        let titled = link.cast::<IPropertyStore>().ok().and_then(|s| s.GetValue(&PKEY_TITLE).ok()).is_some_and(|v| !v.to_string().is_empty());
+        if args.is_empty() && !titled
+            && let Ok(pidl) = link.GetIDList()
+        {
+            let item: Option<IShellItem> = SHCreateItemFromIDList(pidl).ok();
+            CoTaskMemFree(Some(pidl as *const _));
+            if let Some(line) = item.as_ref().and_then(item_line) {
+                return Some(line);
+            }
+        }
+        link_line(&link)
+    }
+}
+
+/// The path of the file Windows keeps an app's lists in: `Custom` for its
+/// own, `Automatic` for Windows' recent and pinned.
+fn list_path(app_id: &str, kind: &str) -> Option<std::path::PathBuf> {
+    let d = std::env::var("APPDATA").ok()?;
+    let file = format!("{}.{}Destinations-ms", list_hash(app_id), kind.to_lowercase());
+    Some(std::path::Path::new(&d).join(r"Microsoft\Windows\Recent").join(format!("{kind}Destinations")).join(file))
+}
+
+/// What the user pinned to the app's jump list, in their order.
+fn pinned(app_id: &str) -> Vec<Line> {
+    let Some(stg) = list_path(app_id, "Automatic").and_then(|p| std::fs::read(p).ok()).and_then(|b| Storage::open(&b)) else { return Vec::new() };
+    let Some(index) = stg.stream("DestList") else { return Vec::new() };
+    let mut pins: Vec<DestEntry> = dest_list(&index).into_iter().filter(|e| e.pin.is_some()).collect();
+    pins.sort_by_key(|e| e.pin);
+    pins.iter().filter_map(|e| stg.stream(&e.stream)).filter_map(|b| auto_line(&b)).collect()
+}
+
+/// Two lines that open the same thing.
+fn same_launch(a: &Launch, b: &Launch) -> bool {
+    a.file.eq_ignore_ascii_case(&b.file) && a.args == b.args
 }
 
 fn name_of(item: &IShellItem, how: SIGDN) -> Option<String> {
@@ -465,12 +600,13 @@ fn order<L>(raw: Vec<Raw<L>>) -> Vec<Raw<L>> {
 
 /// The app's jump list, without empty lists.
 pub fn sections(app_id: &str) -> Vec<Section> {
-    let raw = std::env::var("APPDATA")
-        .ok()
-        .and_then(|d| std::fs::read(std::path::Path::new(&d).join(r"Microsoft\Windows\Recent\CustomDestinations").join(file_name(app_id))).ok())
-        .map(|b| parse(&b, read_link))
-        .unwrap_or_default();
+    let raw = list_path(app_id, "Custom").and_then(|p| std::fs::read(p).ok()).map(|b| parse(&b, read_link)).unwrap_or_default();
+    // What the user pinned comes first, and isn't repeated below.
+    let pins = pinned(app_id);
     let mut out = Vec::new();
+    if !pins.is_empty() {
+        out.push(Section { heading: Heading::Pinned, lines: pins.clone() });
+    }
     for cat in order(raw) {
         let (heading, mut lines) = match cat {
             Raw::Custom(name, lines) => (Heading::Named(indirect(name)), lines),
@@ -491,6 +627,9 @@ pub fn sections(app_id: &str) -> Vec<Section> {
                 }
             }
         };
+        if heading != Heading::Tasks {
+            lines.retain(|l| !pins.iter().any(|p| same_launch(&p.launch, &l.launch)));
+        }
         lines.truncate(MAX_LINES);
         if !lines.is_empty() {
             out.push(Section { heading, lines });
@@ -566,6 +705,43 @@ mod tests {
         assert_eq!(app_id(None, Some(r"C:\Windows\explorer.exe"), "").as_deref(), Some(EXPLORER_ID));
         assert_eq!(app_id(None, Some(r"C:\Apps\x.exe"), r"C:\Apps\x.exe"), None);
         assert_eq!(app_id(None, Some(APPS_FOLDER), ""), None);
+    }
+
+    /// A `DestList` entry as Windows writes it: ids, number, pin place,
+    /// path, and `extra` bytes of properties.
+    fn dest_entry(number: u32, pin: i32, path: &str, extra: usize) -> Vec<u8> {
+        let mut e = vec![0u8; 128];
+        e[88..92].copy_from_slice(&number.to_le_bytes());
+        e[108..112].copy_from_slice(&pin.to_le_bytes());
+        let path: Vec<u16> = path.encode_utf16().collect();
+        e.extend((path.len() as u16).to_le_bytes());
+        e.extend(path.iter().flat_map(|c| c.to_le_bytes()));
+        e.extend((extra as u32).to_le_bytes());
+        e.extend(vec![7u8; extra]);
+        e
+    }
+
+    #[test]
+    fn the_index_gives_each_entry_its_stream_and_pin() {
+        let mut b = vec![0u8; 32];
+        b[..4].copy_from_slice(&6u32.to_le_bytes());
+        b[4..8].copy_from_slice(&3u32.to_le_bytes());
+        b.extend(dest_entry(0x1a, -1, r"E:\Company", 0));
+        // A web document carries its properties: the next entry is after them.
+        b.extend(dest_entry(0x861, 0, "https://example.com/a.docx", 883));
+        b.extend(dest_entry(2, 1, r"D:\Downloads", 0));
+        assert_eq!(
+            dest_list(&b),
+            vec![
+                DestEntry { stream: "1a".into(), pin: None },
+                DestEntry { stream: "861".into(), pin: Some(0) },
+                DestEntry { stream: "2".into(), pin: Some(1) },
+            ]
+        );
+        // Cut short: the entries that are whole.
+        assert_eq!(dest_list(&b[..b.len() - 10]).len(), 2);
+        b[..4].copy_from_slice(&2u32.to_le_bytes());
+        assert!(dest_list(&b).is_empty(), "an old index isn't read");
     }
 
     #[test]
@@ -657,6 +833,127 @@ mod tests {
         assert_eq!(raw, vec![Raw::Tasks(vec!["new".to_string()])]);
         assert!(parse::<String>(&[1, 0, 0, 0], fake_link).is_empty());
         assert_eq!(order::<String>(Vec::new()), vec![Raw::Known(KNOWN_RECENT)]);
+    }
+
+    /// Every app on this PC's taskbar (pinned or open), against what
+    /// Windows keeps for it: each list read in full, nothing dropped.
+    #[test]
+    #[ignore]
+    fn audit_against_windows() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let mut ids: Vec<(String, String)> = Vec::new();
+        let mut add = |id: Option<String>, from: String| {
+            if let Some(id) = id
+                && !ids.iter().any(|(i, _)| i.eq_ignore_ascii_case(&id))
+            {
+                ids.push((id, from));
+            }
+        };
+        for w in super::super::winwatch::enum_tasks() {
+            add(w.aumid.clone().or_else(|| window_app_id(w.hwnd)), format!("window {}", w.exe));
+        }
+        for p in super::super::pins::import_windows_pins() {
+            let id = super::super::pins::keys_for(&p)
+                .aumid
+                .or_else(|| p.to_lowercase().ends_with(".lnk").then(|| shortcut_app_id(&p)).flatten())
+                .or_else(|| app_id(None, Some(&p), ""));
+            add(id, format!("pin {p}"));
+        }
+        let mut bad = 0;
+        for (id, from) in &ids {
+            let mut notes = Vec::new();
+            if let Some(b) = list_path(id, "Custom").and_then(|p| std::fs::read(p).ok()) {
+                let (mut items, mut empty) = (0, 0);
+                let raw = parse(&b, |x| {
+                    items += 1;
+                    let r = read_link(x);
+                    if matches!(r, Some((None, _))) {
+                        empty += 1;
+                    }
+                    r
+                });
+                let header = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+                if raw.len() < header {
+                    notes.push(format!("own lists: read {} of {header}", raw.len()));
+                }
+                if empty > 0 {
+                    notes.push(format!("own lists: {empty} of {items} items give no line"));
+                }
+            }
+            if let Some(b) = list_path(id, "Automatic").and_then(|p| std::fs::read(p).ok()) {
+                // A file with no index yet is an empty list.
+                match Storage::open(&b).map(|s| (s.stream("DestList").unwrap_or_default(), s)) {
+                    None => notes.push("Windows' list: unreadable".into()),
+                    Some((d, stg)) => {
+                        let entries = dest_list(&d);
+                        let pins: Vec<_> = entries.iter().filter(|e| e.pin.is_some()).collect();
+                        let read = pins.iter().filter_map(|e| stg.stream(&e.stream)).filter_map(|b| auto_line(&b)).count();
+                        if read < pins.len() {
+                            notes.push(format!("pinned: {read} of {} read", pins.len()));
+                        }
+                        let lost = entries.iter().filter(|e| stg.stream(&e.stream).and_then(|b| auto_line(&b)).is_none()).count();
+                        if lost > 0 {
+                            notes.push(format!("Windows' list: {lost} of {} entries give no line", entries.len()));
+                        }
+                    }
+                }
+            }
+            let all = sections(id);
+            for s in all.iter().filter(|s| s.heading == Heading::Pinned) {
+                for l in &s.lines {
+                    println!("    pinned: {} | {} {}", l.name, l.launch.file, l.launch.args);
+                }
+            }
+            let shown: Vec<String> = all.iter().map(|s| format!("{:?} {}", s.heading, s.lines.len())).collect();
+            bad += usize::from(!notes.is_empty());
+            println!("{id} ({from}): {} {}", shown.join(", "), if notes.is_empty() { "OK".into() } else { format!("!! {}", notes.join("; ")) });
+        }
+        println!("{} apps, {bad} with something unread", ids.len());
+        // Every list file on this PC, whichever app it is for.
+        let recent = std::path::Path::new(&std::env::var("APPDATA").unwrap()).join(r"Microsoft\Windows\Recent");
+        let (mut files, mut lines, mut lost, mut failed) = (0, 0, 0, Vec::new());
+        for e in std::fs::read_dir(recent.join("CustomDestinations")).unwrap().flatten() {
+            let b = std::fs::read(e.path()).unwrap_or_default();
+            if b.len() < 12 {
+                continue;
+            }
+            files += 1;
+            let mut empty = 0;
+            let raw = parse(&b, |x| {
+                let r = read_link(x);
+                if matches!(r, Some((None, _))) {
+                    empty += 1;
+                }
+                r
+            });
+            let header = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+            lines += raw.iter().map(|c| match c { Raw::Custom(_, v) | Raw::Tasks(v) => v.len(), Raw::Known(_) => 0 }).sum::<usize>();
+            lost += empty;
+            if raw.len() < header || empty > 0 {
+                failed.push(format!("{:?}: {} of {header} lists, {empty} items with no line", e.file_name(), raw.len()));
+            }
+        }
+        for e in std::fs::read_dir(recent.join("AutomaticDestinations")).unwrap().flatten() {
+            let b = std::fs::read(e.path()).unwrap_or_default();
+            files += 1;
+            let Some(stg) = Storage::open(&b) else {
+                failed.push(format!("{:?}: unreadable", e.file_name()));
+                continue;
+            };
+            let entries = dest_list(&stg.stream("DestList").unwrap_or_default());
+            let read = entries.iter().filter(|e| stg.stream(&e.stream).and_then(|b| auto_line(&b)).is_some()).count();
+            lines += read;
+            lost += entries.len() - read;
+            if read < entries.len() {
+                failed.push(format!("{:?}: {read} of {} entries", e.file_name(), entries.len()));
+            }
+        }
+        for f in &failed {
+            println!("  !! {f}");
+        }
+        println!("{files} list files: {lines} lines read, {lost} items gave none, {} files with something unread", failed.len());
     }
 
     /// Reads this PC's lists for File Explorer, VS Code and Chrome, and what

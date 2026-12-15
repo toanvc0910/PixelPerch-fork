@@ -357,6 +357,7 @@ Permission wasn't given	अनुमति नहीं दी गई
 Photos	फ़ोटो
 Pick an area or a window, from any app	किसी भी ऐप से क्षेत्र या विंडो चुनें
 Pin to taskbar	टास्कबार पर पिन करें
+Pinned	पिन किए गए
 Pinned items are always kept	पिन किए गए आइटम हमेशा रखे जाते हैं
 PixelPerch Settings	PixelPerch सेटिंग्स
 PixelPerch Setup	PixelPerch सेटअप

@@ -357,6 +357,7 @@ Permission wasn't given	A permissão não foi concedida
 Photos	Fotos
 Pick an area or a window, from any app	Escolha uma área ou janela, em qualquer aplicativo
 Pin to taskbar	Fixar na barra de tarefas
+Pinned	Fixados
 Pinned items are always kept	Itens fixados são sempre mantidos
 PixelPerch Settings	Configurações do PixelPerch
 PixelPerch Setup	Instalação do PixelPerch

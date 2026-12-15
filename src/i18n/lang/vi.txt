@@ -359,6 +359,7 @@ Permission wasn't given	Chưa được cấp quyền
 Photos	Ảnh
 Pick an area or a window, from any app	Chọn một vùng hoặc cửa sổ, từ bất kỳ ứng dụng nào
 Pin to taskbar	Ghim vào thanh tác vụ
+Pinned	Đã ghim
 Pinned items are always kept	Các mục đã ghim luôn được giữ lại
 PixelPerch Settings	Cài đặt PixelPerch
 PixelPerch Setup	Trình cài đặt PixelPerch
